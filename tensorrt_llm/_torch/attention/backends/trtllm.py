@@ -2064,6 +2064,9 @@ class TrtllmAttentionMetadata(AttentionMetadata):
                     num_seqs,
                     max_blocks=max_blocks)
 
+        for fmha_cls in step_planning_fmha_lib_classes():
+            fmha_cls.plan_step(self)
+
     def prepare_encoder_only(self) -> None:
         """Fast path for encoder-only forward (eager + CUDA graph capture)."""
         extra_attrs = get_model_extra_attrs()

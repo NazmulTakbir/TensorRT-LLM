@@ -60,6 +60,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import os
+import time
 import weakref
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Optional
@@ -117,6 +118,7 @@ DEFAULT_MAX_GROUPS = 8
 blocks for every padded request, so the padded group count stays small; the rows of further groups
 are attended through the tail call alone."""
 MIN_GROUP_ENV = "TLLM_SAMPLING_SHARED_PREFIX_MIN_GROUP"
+_TIME_PLANNER = os.environ.get("TLLM_DIAG_TIME_PREFIX_PLANNER") == "1"
 DEFAULT_MIN_GROUP = 2
 """Fewest rows of a sharing group."""
 MIN_SHARED_ENV = "TLLM_SAMPLING_SHARED_PREFIX_MIN_SHARED_TOKENS"
@@ -207,12 +209,18 @@ class StepStats:
     """Of those, requests attended through a shared-prefix group: counted when the library runs the
     step (eagerly, or by replaying a CUDA graph captured with it), not when it plans it."""
 
+    plan_calls: int = 0
+    plan_host_ns: int = 0
+
     def as_dict(self) -> dict:
-        return {
+        fields = {
             "requestSteps": self.request_steps,
             "shareableRequestSteps": self.shareable_request_steps,
             "sharedRequestSteps": self.shared_request_steps,
         }
+        if _TIME_PLANNER:
+            fields.update(planCalls=self.plan_calls, planHostNs=self.plan_host_ns)
+        return fields
 
 
 _step_stats: dict = {}
@@ -251,6 +259,8 @@ def step_stats(kv_cache_manager=None) -> StepStats:
         total.request_steps += stats.request_steps
         total.shareable_request_steps += stats.shareable_request_steps
         total.shared_request_steps += stats.shared_request_steps
+        total.plan_calls += stats.plan_calls
+        total.plan_host_ns += stats.plan_host_ns
     return total
 
 
@@ -1027,7 +1037,15 @@ class SamplingSharedPrefixFmha(PhasedFmha):
     @classmethod
     def plan_step(cls, metadata: "TrtllmAttentionMetadata") -> None:
         # The module-level planner (also the tests' entry point).
+        if not _TIME_PLANNER:
+            return plan_step(metadata)
+        start = time.perf_counter_ns()
         plan_step(metadata)
+        elapsed = time.perf_counter_ns() - start
+        stats = _stats_for(metadata.kv_cache_manager)
+        if stats is not None:
+            stats.plan_calls += 1
+            stats.plan_host_ns += elapsed
 
     @classmethod
     def selection_cache_key(cls, metadata: "TrtllmAttentionMetadata") -> bool:
