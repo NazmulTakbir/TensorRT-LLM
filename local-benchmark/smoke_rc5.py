@@ -36,21 +36,24 @@ def main():
         print("OUTPUT", [(len(o.token_ids), o.text[:100]) for o in result[0].outputs], flush=True)
         if args.shared:
             stats = engine.get_stats()
-            print("STATS", json.dumps(stats, default=str), flush=True)
-            def counts(value):
-                if isinstance(value, str):
-                    if value.startswith("{"):
-                        yield from counts(json.loads(value))
-                elif isinstance(value, dict):
-                    for k, v in value.items():
-                        if k == "sharedRequestSteps":
-                            yield int(v)
-                        else:
-                            yield from counts(v)
-                elif isinstance(value, list):
-                    for item in value:
-                        yield from counts(item)
-            assert max(counts(stats), default=0) > 0, "No measured shared-prefix dispatch"
+            if not stats and os.environ.get("TLLM_WORKER_USE_SINGLE_PROCESS") == "1":
+                # rc5's local worker retains records outside the public stats queue.
+                worker = engine._executor
+                stats = [worker._stats_serializer(row) for row in worker.fetch_stats()]
+            counters = []
+            for row in stats:
+                if isinstance(row, tuple):
+                    row = row[1]
+                if hasattr(row, "to_dict"):
+                    row = row.to_dict()
+                if isinstance(row, str):
+                    row = json.loads(row)
+                if isinstance(row, dict) and "sharedPrefixAttnStats" in row:
+                    counters.append(row["sharedPrefixAttnStats"])
+            assert counters, "No shared-prefix counters returned"
+            latest = counters[-1]
+            print("SHARED_PREFIX", json.dumps(latest), flush=True)
+            assert latest["sharedRequestSteps"] > 0, "Zero measured shared-prefix steps"
 
 
 if __name__ == "__main__":

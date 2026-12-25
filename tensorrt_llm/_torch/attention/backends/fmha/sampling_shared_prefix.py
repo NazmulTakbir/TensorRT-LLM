@@ -108,7 +108,7 @@ LIB_NAME = "sampling_shared_prefix"
 SAMPLING_KEY = LIB_NAME + "_sampling"
 """Key of the per-metadata plan state in ``TrtllmAttentionMetadata.fmha_plan_caches``."""
 
-MIN_Q_LEN = 4
+MIN_Q_LEN = 1
 """Fewest query tokens per row (1 + draft tokens). The FA4 prefix tile takes the queries of a whole
 group; rows with fewer tokens leave too little of it filled for sharing to pay."""
 MAX_GROUPS_ENV = "TLLM_SAMPLING_SHARED_PREFIX_MAX_GROUPS"

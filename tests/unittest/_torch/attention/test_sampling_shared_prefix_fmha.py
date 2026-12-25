@@ -976,6 +976,7 @@ def _run(case, pool, q, k, v, out, prefix, tail, head_dim):
 @pytest.mark.parametrize(
     "num_heads,num_kv_heads,head_dim,q_len,shuffled,placeholder_rows,overshoot,massive",
     [
+        pytest.param(16, 2, 128, 1, True, 2, True, False, id="qwen-tp2-single-token"),
         (28, 4, 128, 9, True, 2, True, False),
         (28, 4, 128, 9, True, 2, True, True),
         (20, 20, 128, 4, False, 0, False, False),
