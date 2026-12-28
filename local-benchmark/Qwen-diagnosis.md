@@ -53,6 +53,14 @@ On this batch vLLM shared split-KV gave 1.86× the end-to-end speed of independe
 
 The 256 shared TensorRT-LLM outputs all contained a closing thinking marker and ended with a configured stop token. Zero hit the cap or triggered the repeated-suffix heuristic. Its measured time was 244.22 seconds shorter than stock TensorRT-LLM and 421.51 seconds longer than vLLM shared. These are single runs using natural stopping and the respective engines’ original CUDA graph settings. The comparisons include scheduling and graph coverage. The full run did not separately time the repaired planner. [Shared timing](../../runs/qwen30-tp2-shared-g32-fixed/timing.json) · [Output checks](../../runs/qwen30-tp2-shared-g32-fixed/rollout-check.json) · [Stock timing](../../runs/qwen30-stock-batch0/timing.json) · [vLLM shared timing](../../../vllm-0.31.0/RL-Datasets/responses_sibling_decode/qwen30-a3b-thinking/LongTraceRL/cap_32000/samples_8/batches_32/batch_000001.timing.json) · [vLLM FlashAttention timing](../../../vllm-0.31.0/RL-Datasets/systems-benchmark/runs/qwen30-longtrace-refill-YrX7OGEU/flash/batch_000001.timing.json)
 
+## Private splits on the full batch
+
+With one-token sharing enabled and a 32-group limit, setting `TLLM_FLASH_ATTN4_GENERATION_SPLITS=8` raised throughput from 529.4 to 566.4 output tokens/s and reduced measured batch time from 24m31s to 21m31s. The second run generated 731,463 tokens, 6.05% fewer. Both runs produced 256 naturally stopped answers. [Eight-split configuration](../../runs/qwen30-private8-6zKuKx/overrides.txt) · [Timing](../../runs/qwen30-private8-6zKuKx/batch/timing.json)
+
+### Archived survivor-routing trial
+
+An experimental adapter moved a last sibling’s full prompt pages to the prefix kernel. On top of eight private splits it yielded 564.1 tokens/s in 22m34s for 763,892 tokens. It ran on GPUs 2–3, while the eight-split comparison ran on GPUs 0–1. The adapter was removed after this trial. The recorded patch, output checks and dispatch counters are preserved with the run. [Source patch](../../runs/qwen30-survivor-private8-d57gtG/routing.patch) · [Timing](../../runs/qwen30-survivor-private8-d57gtG/batch/timing.json) · [Counters](../../runs/qwen30-survivor-private8-d57gtG/trace-summary.json) · [Outputs check](../../runs/qwen30-survivor-private8-d57gtG/batch/rollout-check.json)
+
 ## Reproducing the diagnostics
 
 The earlier 32-group natural run was interrupted after 50m37s of measured generation. Its synchronous result collection had reported the first seven groups in submission order. Only settings and progress were persisted. The replacement driver flushes all eight token-ID arrays and finish reasons to `outputs.jsonl` on group completion. For natural generation, `--observe` enables a statistics record every 64 iterations, with no per-token streaming. Run `check_rollouts.py --partial` on its directory to inspect saved answers even while other prompts are decoding.
