@@ -27,8 +27,8 @@ query), and every row attends its own remaining pages (``Fa4Tail``, causal). The
 written into the row's own pages at ``kv_len - q_len + j``, exactly as the regular kernel does, so
 the two paths are interchangeable step by step. Kernels: ``shared_prefix_fa4``.
 
-Scope: generation-only batches with a linear draft (``q_len = 1 + K`` tokens per row, ``q_len >=
-MIN_Q_LEN``) of a dense GQA/MHA model on SM90 or SM100, bf16 paged KV cache of KV cache manager V2, no
+Scope: generation-only batches with ``q_len = 1 + K`` tokens per row (linear drafts, or K=0 with
+short queries enabled) of a dense GQA/MHA model on SM90 or SM100, bf16 KV cache of manager V2, no
 sliding window, sinks, custom masks, beam search or tree drafts. Every other batch is declined and
 the regular kernel runs. The draft layers run on the same metadata with the draft KV manager
 swapped in and are declined.
@@ -109,8 +109,10 @@ SAMPLING_KEY = LIB_NAME + "_sampling"
 """Key of the per-metadata plan state in ``TrtllmAttentionMetadata.fmha_plan_caches``."""
 
 MIN_Q_LEN = 4
-"""Fewest query tokens per row (1 + draft tokens). The FA4 prefix tile takes the queries of a whole
+"""Default minimum query tokens per row (1 + draft tokens). The FA4 prefix tile takes a whole
 group; rows with fewer tokens leave too little of it filled for sharing to pay."""
+SHORT_QUERIES_ENV = "TLLM_SAMPLING_SHARED_PREFIX_ALLOW_SHORT_QUERIES"
+"""Opt in to shared attention with zero, one or two drafts per row."""
 MAX_GROUPS_ENV = "TLLM_SAMPLING_SHARED_PREFIX_MAX_GROUPS"
 DEFAULT_MAX_GROUPS = 8
 """Sharing groups the prefix call of a batch size can hold (capped at half the rows). FA4 launches
@@ -908,7 +910,8 @@ def _plan_sampling_step(metadata: "TrtllmAttentionMetadata") -> None:
     """
     rows = metadata.num_generations
     q_len = _sampling_q_len(metadata, rows)
-    if q_len < MIN_Q_LEN:
+    # A zero length signals nonuniform rows, which cannot share this kernel.
+    if q_len < MIN_Q_LEN and (q_len == 0 or os.environ.get(SHORT_QUERIES_ENV) != "1"):
         return
     device = metadata.kv_cache_block_offsets.device
     state = metadata.fmha_plan_caches.get(SAMPLING_KEY)

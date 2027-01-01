@@ -413,6 +413,10 @@ class _Manager(SimpleNamespace):  # weak-referenceable, like the real managers
     pass
 
 
+class _PlannerMetadata(SimpleNamespace):
+    """Incremental decode stores a weak reference to the metadata."""
+
+
 def _planner_meta(host, request_ids, slot_of, kv_lens, tpb, *, q_len, caches, index_scale=2,
                   kv_factor=2, is_cuda_graph=False, kv_heads=20, head_dim=128,
                   heads_per_kv=1):  # fmt: skip
@@ -429,7 +433,7 @@ def _planner_meta(host, request_ids, slot_of, kv_lens, tpb, *, q_len, caches, in
             (512, 2, kv_heads, tpb, head_dim), dtype=torch.bfloat16, device="meta"
         ),
     )
-    return SimpleNamespace(
+    return _PlannerMetadata(
         fmha_plan_caches=caches,
         kv_cache_manager=manager,
         request_ids=request_ids,
@@ -597,7 +601,58 @@ def test_planner_follows_new_pages_in_recycled_slots(new_request_ids):
 
 
 @needs_fa4
+@pytest.mark.parametrize("q_len", [1, 2, 3])
+def test_short_queries_require_opt_in_and_uniform_rows(
+    monkeypatch: pytest.MonkeyPatch, q_len: int
+) -> None:
+    host = torch.zeros(1, 2, 2, 3, dtype=torch.int32)
+    host[0, :, 0, :] = torch.tensor([[1, 2, 3], [1, 2, 4]])
+    meta = _planner_meta(host, [1, 2], {1: 0, 2: 1}, [12, 12], 4, q_len=q_len, caches={})
+    monkeypatch.delenv(lib.SHORT_QUERIES_ENV, raising=False)
+    lib._plan_sampling_step(meta)
+    assert not lib.has_active_plan(meta)
+
+    monkeypatch.setenv(lib.SHORT_QUERIES_ENV, "1")
+    meta.num_tokens += 1
+    lib._plan_sampling_step(meta)
+    assert not lib.has_active_plan(meta)
+    meta.num_tokens -= 1
+    lib._plan_sampling_step(meta)
+    assert meta.fmha_plan_caches[lib.SAMPLING_KEY].plan.grouping.num_sharing == 1
+
+
+@needs_fa4
+def test_incremental_decode_advances_the_shared_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An eager decode step needs a new private write position even on the same KV page."""
+    from tensorrt_llm._torch.attention.backends.trtllm import TrtllmAttentionMetadata
+
+    monkeypatch.setenv("TLLM_FMHA_LIBS", "+sampling_shared_prefix")
+    monkeypatch.setenv(lib.SHORT_QUERIES_ENV, "1")
+    host = torch.zeros(1, 2, 2, 3, dtype=torch.int32)
+    host[0, :, 0, :] = torch.tensor([[1, 2, 3], [1, 2, 4]])
+    meta = _planner_meta(host, [1, 2], {1: 0, 2: 1}, [9, 9], 4, q_len=1, caches={})
+    meta.kv_cache_manager.host_kv_cache_block_offsets = host
+    meta.kv_cache_manager.tokens_per_block = 4
+    meta.beam_width = 1
+    meta.is_cross = meta.enable_helix = False
+    meta.is_spec_dec_tree = meta.is_spec_dec_dynamic_tree = False
+    meta.kv_cache_params = SimpleNamespace(use_cache=True)
+    meta.num_seqs = 2
+    meta.mamba_metadata = None
+    meta.host_total_kv_lens = [0, 18]
+    meta.kv_lens = meta.kv_lens_runtime.clone()
+    meta.kv_lens_cuda = meta.kv_lens.cuda()
+    lib.plan_step(meta)
+    state = meta.fmha_plan_caches[lib.SAMPLING_KEY]
+    assert state.plan is not None
+    previous = state.plan.step
+    TrtllmAttentionMetadata.prepare_steady_gen_step(meta, 2, refresh_block_offsets=False)
+    assert state.plan is not None and state.plan.step == previous + 1
+
+
+@needs_fa4
 def test_planner_declines_short_drafts_and_eager_batches_without_sharing(monkeypatch):
+    monkeypatch.delenv(lib.SHORT_QUERIES_ENV, raising=False)
     tpb = 4
     host = torch.zeros(1, 3, 2, 4, dtype=torch.int32)
     host[0, 0, 0, :] = torch.tensor([1, 2, 3, 4])
@@ -976,6 +1031,7 @@ def _run(case, pool, q, k, v, out, prefix, tail, head_dim):
 @pytest.mark.parametrize(
     "num_heads,num_kv_heads,head_dim,q_len,shuffled,placeholder_rows,overshoot,massive",
     [
+        (16, 2, 128, 1, True, 2, False, False),
         (28, 4, 128, 9, True, 2, True, False),
         (28, 4, 128, 9, True, 2, True, True),
         (20, 20, 128, 4, False, 0, False, False),
